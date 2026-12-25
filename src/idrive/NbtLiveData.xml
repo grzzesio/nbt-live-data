@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Minimal isolated iDrive HMI descriptor for BMW NBT Live Data (reads /fs/ram3/nbt-diag-summary only) -->
+<pluginApps>
+  <rhmi version="1.0" name="NbtLiveData">
+    <actions>
+      <hmiAction id="7101" target="7110"/>
+      <raAction id="7102"/>
+    </actions>
+    <models>
+      <textIdModel id="7201" textId="101" preinst="false"/>
+      <raDataModel id="7202" modelType="String"/>
+      <raDataModel id="7203" modelType="String"/>
+      <raDataModel id="7204" modelType="String"/>
+      <raDataModel id="7205" modelType="String"/>
+    </models>
+    <hmiStates>
+      <hmiState id="7110" textModel="7201" text="Live Data &amp; Diagnostyka">
+        <components>
+          <label id="7301" model="7202"/>
+          <label id="7302" model="7203"/>
+          <label id="7303" model="7204"/>
+          <label id="7304" model="7205"/>
+          <button id="7305" action="7102" text="Odswiez teraz"/>
+        </components>
+      </hmiState>
+    </hmiStates>
+  </rhmi>
+</pluginApps>

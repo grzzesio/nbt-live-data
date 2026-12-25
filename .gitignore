@@ -1,0 +1,8 @@
+build/
+installer/payload/
+installer/dist/
+installer/build/
+__pycache__/
+*.pyc
+._*
+.DS_Store

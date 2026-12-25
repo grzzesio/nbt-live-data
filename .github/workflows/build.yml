@@ -1,0 +1,124 @@
+# Two-stage GitHub Actions build for nbt-live-data:
+#   1. build-qnx (ubuntu-latest): runs host C++98 unit tests, unpacks encrypted local.7z (QNX SDP 6.5.0),
+#      cross-compiles nbt_live_data for QNX x86, assembles installer/payload, and verifies test_installer_guard.py.
+#   2. windows-installer (windows-latest): packs one-file NBT-LiveData-Installer-<run>-<sha>.exe.
+#
+# Required repository secrets (Settings > Secrets and variables > Actions):
+#   VM_ARCHIVE_URL   Direct HTTPS URL to download local.7z
+#   RES_7Z_PASSWORD  Password for local.7z
+name: build
+
+on:
+  push:
+    paths:
+      - '**'
+      - '!**/*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-qnx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VM_ARCHIVE_URL: ${{ secrets.VM_ARCHIVE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Short commit id
+        id: short
+        run: echo "sha=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Run host C++98 unit tests
+        run: |
+          g++ -std=c++98 -Wall -Wextra -O2 -Isrc src/test/test_diag_host.cpp -lm -o /tmp/test_diag_host
+          /tmp/test_diag_host
+          g++ -std=c++98 -Wall -Wextra -O2 -Isrc src/daemon/nbt_live_data.cpp -lm -o /tmp/nbt_live_data_host
+
+      - name: Download and unpack local.7z
+        env:
+          RES_7Z_PASSWORD: ${{ secrets.RES_7Z_PASSWORD }}
+        run: |
+          if [ -z "$VM_ARCHIVE_URL" ]; then echo "VM_ARCHIVE_URL secret is not set"; exit 1; fi
+          if [ -z "$RES_7Z_PASSWORD" ]; then echo "RES_7Z_PASSWORD secret is not set"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/local-pack"
+          curl -fsSL -o "$RUNNER_TEMP/local.7z" "$VM_ARCHIVE_URL"
+          7z x -bso0 -bsp0 -p"$RES_7Z_PASSWORD" -o"$RUNNER_TEMP/local-pack" "$RUNNER_TEMP/local.7z"
+          rm -f "$RUNNER_TEMP/local.7z"
+
+      - name: Build QNX binary and installer payload
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libc6:i386 libstdc++6:i386 zlib1g:i386
+          sudo ln -sfn "$RUNNER_TEMP/local-pack/qnx650" /opt/qnx650
+          sudo mkdir -p /opt/qnx-shims/bin /opt/qnx-shims/lib /opt/qnx-shims/libexec /opt/qnx-shims/qnxconfig/license /opt/qnx650-env
+          sudo chown -R "$USER:$USER" /opt/qnx-shims /opt/qnx650-env
+          cp "$RUNNER_TEMP/local-pack/docker/qcc" /opt/qnx-shims/bin/qcc
+          chmod +x /opt/qnx-shims/bin/qcc "$RUNNER_TEMP/local-pack/docker/qnx-entrypoint.sh"
+          chmod -R u+x "$RUNNER_TEMP/local-pack/qnx650/host/linux/x86/usr/bin" "$RUNNER_TEMP/local-pack/qnx650/host/linux/x86/usr/lib/gcc" || true
+          export QNX_HOST=/opt/qnx650-env/host/linux/x86
+          export QNX_TARGET=/opt/qnx650-env/target/qnx6
+          export NBT_QNX650=/opt/qnx650-env
+          export QNX_CONFIGURATION=/opt/qnx-shims/qnxconfig
+          export NBT_QNX_SHIM_LIB=/opt/qnx-shims/lib
+          export PATH="$QNX_HOST/usr/bin:$PATH"
+          "$RUNNER_TEMP/local-pack/docker/qnx-entrypoint.sh" bash -c 'set -euo pipefail; python3 -u scripts/build_qnx.py; python3 -u installer/test_installer_guard.py'
+
+      - name: Upload QNX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: nbt-live-data-qnx-${{ github.run_number }}-${{ steps.short.outputs.sha }}
+          path: |
+            build/qnx/nbt_live_data
+            installer/payload/
+          if-no-files-found: error
+
+      - name: Upload installer payload for Windows job
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-payload-${{ github.run_number }}-${{ steps.short.outputs.sha }}
+          path: installer/payload/
+          if-no-files-found: error
+
+  windows-installer:
+    needs: build-qnx
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Short commit id
+        id: short
+        shell: bash
+        run: echo "sha=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Download installer payload
+        uses: actions/download-artifact@v4
+        with:
+          name: installer-payload-${{ github.run_number }}-${{ steps.short.outputs.sha }}
+          path: installer/payload
+
+      - name: Pack Windows .exe installer
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pyinstaller "paramiko>=3.4,<4"
+          .\installer\build_windows.ps1 -Python python
+          Move-Item installer\dist\NBT-LiveData-Installer.exe "installer\dist\NBT-LiveData-Installer-${{ github.run_number }}-${{ steps.short.outputs.sha }}.exe"
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: NBT-LiveData-Installer-${{ github.run_number }}-${{ steps.short.outputs.sha }}
+          path: installer/dist/NBT-LiveData-Installer-*.exe
+          if-no-files-found: error
