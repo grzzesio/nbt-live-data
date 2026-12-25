@@ -10,16 +10,17 @@ import xml.etree.ElementTree as ET
 
 LANGUAGES = ['de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru']
 
-TEXTS_DEFAULT = {
+TEXTS_PL = {
     1: 'Live Data & Diagnostyka',
-    2: 'Skanuj bledy ECU',
-    3: 'Panel WWW / Info',
-}
-
-TEXTS_EN = {
-    1: 'Live Data & Diagnostyka',
-    2: 'Scan ECU faults',
-    3: 'Web Panel / Info',
+    11: 'Silnik (Obroty / Temp / Boost)',
+    12: 'Diesel / DPF / Wtryski',
+    13: 'Benzyna (STFT / LTFT / Zaplon)',
+    14: 'Skrzynia EGS / xDrive',
+    15: 'Akumulator / IBS',
+    16: 'Bledy ECU (DTC)',
+    17: 'Info / Ochrona',
+    18: 'Skanuj bledy teraz',
+    19: 'Kasuj bledy (tylko postoj)',
 }
 
 
@@ -61,8 +62,7 @@ def main() -> int:
 
     with zipfile.ZipFile(output / 'NbtLiveData_ALL_Texts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
         for language in LANGUAGES:
-            texts = TEXTS_EN if language in ('en-UK', 'en-US') else TEXTS_DEFAULT
-            body = '100000=' + language + '\n' + ''.join('%d=%s\n' % (k, v) for k, v in sorted(texts.items()))
+            body = '100000=' + language + '\n' + ''.join('%d=%s\n' % (k, v) for k, v in sorted(TEXTS_PL.items()))
             archive.writestr(language + '.txt', body)
 
     with zipfile.ZipFile(output / 'NbtLiveData_ALL_Images.zip', 'w'):

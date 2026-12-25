@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- "Live Data & Diagnostyka": applicationType "OnlineServices" (ConnectedDrive menu).
+     Full native BMW iDrive multi-page UI (Silnik, Diesel/DPF, Benzyna, EGS/xDrive, Akumulator/IBS, Bledy ECU, Info).
      Every non-property id in this file is globally unique across actions, models, components and states.
      The HMI plugin (libNbtLiveDataMain.so) reads only /fs/ram3/nbt-diag-summary (zero sockets/UDS inside HMI). -->
 <pluginApps>
@@ -7,44 +8,146 @@
     <entryButton id="1" action="2" model="3"/>
     <actions>
       <hmiAction id="2" target="10"/>
-      <raAction id="11"/>
-      <hmiAction id="13" target="20"/>
+      <hmiAction id="31" target="11"/>
+      <hmiAction id="32" target="12"/>
+      <hmiAction id="33" target="13"/>
+      <hmiAction id="34" target="14"/>
+      <hmiAction id="35" target="15"/>
+      <hmiAction id="36" target="16"/>
+      <hmiAction id="37" target="20"/>
+      <raAction id="41"/>
+      <raAction id="42"/>
     </actions>
     <models>
       <textIdModel id="3" textId="1" preinst="false"/>
+      <textIdModel id="51" textId="11" preinst="false"/>
+      <textIdModel id="52" textId="12" preinst="false"/>
+      <textIdModel id="53" textId="13" preinst="false"/>
+      <textIdModel id="54" textId="14" preinst="false"/>
+      <textIdModel id="55" textId="15" preinst="false"/>
+      <textIdModel id="56" textId="16" preinst="false"/>
+      <textIdModel id="57" textId="17" preinst="false"/>
+      <textIdModel id="58" textId="18" preinst="false"/>
+      <textIdModel id="59" textId="19" preinst="false"/>
+      <!-- Page 10: Main summary -->
       <raDataModel id="101"/>
       <raDataModel id="102"/>
-      <raDataModel id="103"/>
-      <raDataModel id="104"/>
-      <raDataModel id="105"/>
-      <raDataModel id="106"/>
-      <textIdModel id="110" textId="2" preinst="false"/>
-      <textIdModel id="111" textId="3" preinst="false"/>
-      <textIdModel id="200" textId="3" preinst="false"/>
+      <!-- Page 11: Silnik (6 metrics) -->
+      <raDataModel id="111"/>
+      <raDataModel id="112"/>
+      <raDataModel id="113"/>
+      <raDataModel id="114"/>
+      <raDataModel id="115"/>
+      <raDataModel id="116"/>
+      <!-- Page 12: Diesel / DPF (5 metrics) -->
+      <raDataModel id="121"/>
+      <raDataModel id="122"/>
+      <raDataModel id="123"/>
+      <raDataModel id="124"/>
+      <raDataModel id="125"/>
+      <!-- Page 13: Benzyna (3 metrics) -->
+      <raDataModel id="131"/>
+      <raDataModel id="132"/>
+      <raDataModel id="133"/>
+      <!-- Page 14: Skrzynia EGS / xDrive (3 metrics) -->
+      <raDataModel id="141"/>
+      <raDataModel id="142"/>
+      <raDataModel id="143"/>
+      <!-- Page 15: Akumulator / IBS (3 metrics) -->
+      <raDataModel id="151"/>
+      <raDataModel id="152"/>
+      <raDataModel id="153"/>
+      <!-- Page 16: Bledy ECU (5 lines) -->
+      <raDataModel id="161"/>
+      <raDataModel id="162"/>
+      <raDataModel id="163"/>
+      <raDataModel id="164"/>
+      <raDataModel id="165"/>
+      <!-- Page 20: Info / Ochrona (4 lines) -->
       <raDataModel id="201"/>
       <raDataModel id="202"/>
       <raDataModel id="203"/>
       <raDataModel id="204"/>
     </models>
     <hmiStates>
+      <!-- Main menu -->
       <hmiState id="10" textModel="3" text="Live Data &amp; Diagnostyka">
         <components>
-          <label id="121" model="101" text="Status: ladowanie..."><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="122" model="102" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="123" model="103" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="124" model="104" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="125" model="105" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="126" model="106" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <button id="130" action="11" model="110" text="Skanuj bledy ECU"/>
-          <button id="131" action="13" model="111" text="Panel WWW / Info"/>
+          <label id="301" model="101" text="Status: ladowanie..."><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="302" model="102" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="311" action="31" model="51" text="Silnik (Obroty / Temp / Boost)"/>
+          <button id="312" action="32" model="52" text="Diesel / DPF / Wtryski"/>
+          <button id="313" action="33" model="53" text="Benzyna (STFT / LTFT / Zaplon)"/>
+          <button id="314" action="34" model="54" text="Skrzynia EGS / xDrive"/>
+          <button id="315" action="35" model="55" text="Akumulator / IBS"/>
+          <button id="316" action="36" model="56" text="Bledy ECU (DTC)"/>
+          <button id="317" action="37" model="57" text="Info / Ochrona"/>
         </components>
       </hmiState>
-      <hmiState id="20" parentId="10" textModel="200" text="Panel WWW / Info">
+      <!-- Silnik -->
+      <hmiState id="11" parentId="10" textModel="51" text="Silnik">
         <components>
-          <label id="211" model="201" text="Panel WWW: http://169.254.199.99:8090/"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="212" model="202" text="Ochrona: USB kill-switch + watchdog"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="213" model="203" text="Status pluginu: ladowanie..."><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <label id="214" model="204" text="Blokada zapisu: predkosc &gt; 0 km/h"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="321" model="111" text="Obroty: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="322" model="112" text="Temp. plynu: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="323" model="113" text="Temp. oleju: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="324" model="114" text="Doladowanie akt.: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="325" model="115" text="Doladowanie zad.: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="326" model="116" text="Moment obrotowy: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <!-- Diesel / DPF -->
+      <hmiState id="12" parentId="10" textModel="52" text="Diesel / DPF">
+        <components>
+          <label id="331" model="121" text="DPF sadza: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="332" model="122" text="DPF popiol: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="333" model="123" text="Temp. spalin EGT: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="334" model="124" text="Od wypalania: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="335" model="125" text="Korekta wtr. #1: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <!-- Benzyna -->
+      <hmiState id="13" parentId="10" textModel="53" text="Benzyna">
+        <components>
+          <label id="341" model="131" text="Korekta STFT: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="342" model="132" text="Korekta LTFT: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="343" model="133" text="Wypadanie zaplonu: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <!-- Skrzynia EGS / xDrive -->
+      <hmiState id="14" parentId="10" textModel="54" text="Skrzynia EGS / xDrive">
+        <components>
+          <label id="351" model="141" text="Temp. oleju EGS: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="352" model="142" text="Temp. xDrive VTG: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="353" model="143" text="Zuzycie xDrive: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <!-- Akumulator / IBS -->
+      <hmiState id="15" parentId="10" textModel="55" text="Akumulator / IBS">
+        <components>
+          <label id="361" model="151" text="Napiecie aku: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="362" model="152" text="Naladowanie SOC: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="363" model="153" text="Kondycja SOH: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <!-- Bledy ECU (DTC) -->
+      <hmiState id="16" parentId="10" textModel="56" text="Bledy ECU (DTC)">
+        <components>
+          <label id="371" model="161" text="Bledy ECU: --"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="372" model="162" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="373" model="163" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="374" model="164" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="375" model="165" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="381" action="41" model="58" text="Skanuj bledy teraz"/>
+          <button id="382" action="42" model="59" text="Kasuj bledy (tylko postoj)"/>
+        </components>
+      </hmiState>
+      <!-- Info / Ochrona -->
+      <hmiState id="20" parentId="10" textModel="57" text="Info / Ochrona">
+        <components>
+          <label id="401" model="201" text="Panel WWW: http://169.254.199.99:8090/"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="402" model="202" text="Ochrona: USB kill-switch + watchdog"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="403" model="203" text="Status pluginu: ladowanie..."><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="404" model="204" text="Blokada zapisu: predkosc &gt; 0 km/h"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>
     </hmiStates>

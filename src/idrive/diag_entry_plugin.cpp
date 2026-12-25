@@ -1,11 +1,20 @@
 // libNbtLiveDataMain.so - isolated BMW NBT iDrive HMI plugin ("Live Data & Diagnostyka")
 // Appears under ConnectedDrive (applicationType="OnlineServices" in NbtLiveData.xml).
 //
+// Full native multi-page iDrive UI (directly on NBT screen, no browser needed):
+//   - Page 10: Main menu + quick status
+//   - Page 11: Silnik (RPM, plyn, olej, boost akt/zad, moment)
+//   - Page 12: Diesel / DPF (sadza, popiol, EGT, dystans od wypalania, wtrysk #1)
+//   - Page 13: Benzyna (STFT, LTFT, wypadanie zaplonu)
+//   - Page 14: Skrzynia EGS / xDrive (temp EGS, temp VTG, zuzycie oleju VTG)
+//   - Page 15: Akumulator / IBS (napiecie, SOC, SOH)
+//   - Page 16: Bledy ECU (DTC) + Skanuj / Kasuj (tylko postoj)
+//   - Page 20: Info / Ochrona
+//
 // Strict isolation rules (anti-bootloop / zero HMI risk):
 //   - ZERO sockets, ZERO UDS/HSFZ traffic, ZERO blocking I/O inside HMI callbacks.
 //   - Reads only /fs/ram3/nbt-diag-summary (written atomically once per second by nbt_live_data).
-//   - Triggers full 8-ECU DTC scan by touching /fs/ram3/nbt-diag-scan-req.
-//   - Polls at 1 Hz via bmw::PluginApp::post() ONLY while page 10 is focused.
+//   - Polls at 1 Hz via bmw::PluginApp::post() ONLY while one of our pages is focused.
 //   - Spawns nbt_diag_start.sh in a detached background thread via QNX spawn().
 //   - Clears "unproven" and creates "proven" after 60 s of healthy uptime.
 //
@@ -65,19 +74,21 @@ const char* const kMarkUnproven = "/var/opt/hmi/data/rw/NbtLiveData/unproven";
 const char* const kMarkProven = "/var/opt/hmi/data/rw/NbtLiveData/proven";
 const char* const kSummaryFile = "/fs/ram3/nbt-diag-summary";
 const char* const kScanReqFile = "/fs/ram3/nbt-diag-scan-req";
+const char* const kClearReqFile = "/fs/ram3/nbt-diag-clear-req";
 
 const unsigned kFocus = 1;
-const unsigned kStateLive = 10;
-const unsigned kStateInfo = 20;
-const unsigned kActionScan = 11;
+const unsigned kPageIds[] = { 10, 11, 12, 13, 14, 15, 16, 20 };
+const unsigned kPageCount = (unsigned)(sizeof(kPageIds) / sizeof(kPageIds[0]));
 
-const unsigned kLiveModelFirst = 101;
-const unsigned kLiveModelCount = 6;
-const unsigned kInfoModelFirst = 201;
-const unsigned kInfoModelCount = 4;
+const unsigned kActionScan = 41;
+const unsigned kActionClear = 42;
 
 const unsigned kSummaryMaxAgeSec = 10;
 const long kProvenWaitSec = 60;
+
+// Model cache covers all raDataModel IDs in [101..204]
+const unsigned kModelMin = 100;
+const unsigned kModelSpan = 112;
 
 volatile sig_atomic_t g_stopping = 0;
 time_t g_startTime = 0;
@@ -135,7 +146,6 @@ void* provenThread(void*) {
 
     struct stat st;
     if (stat(kMarkUnproven, &st) == 0 && st.st_mtime > g_startTime + 5) {
-        // Newer install replaced the mark while we were running — keep it unproven.
         return 0;
     }
     (void)unlink(kMarkUnproven);
@@ -163,13 +173,25 @@ bool parseField(const char* buf, const char* key, char* out, size_t outSz) {
     return false;
 }
 
+void getVal(const char* buf, const char* key, char* out, size_t outSz) {
+    if (!parseField(buf, key, out, outSz) || out[0] == '\0') {
+        strncpy(out, "--", outSz - 1);
+        out[outSz - 1] = '\0';
+    }
+}
+
 struct LiveUi {
     bmw::PluginApp* app;
-    bool page10Focused;
+    unsigned activePage;
     bool pollerPending;
     bool scanRequested;
-    char liveCache[kLiveModelCount][48];
-    char infoCache[kInfoModelCount][48];
+    bool clearRequested;
+    char cache[kModelSpan][48];
+
+    struct PageSlot {
+        LiveUi* ui;
+        unsigned pageId;
+    } pageSlots[kPageCount];
 
     struct Poller : public bmw::Runnable {
         LiveUi* ui;
@@ -177,153 +199,237 @@ struct LiveUi {
         virtual void run() {
             if (!ui) return;
             ui->pollerPending = false;
-            if (g_stopping || !ui->app || !ui->page10Focused) return;
-            ui->refreshLiveModels();
+            if (g_stopping || !ui->app || ui->activePage == 0) return;
+            ui->refreshActivePage();
             ui->schedulePoll();
         }
     } poller;
 
-    LiveUi() : app(0), page10Focused(false), pollerPending(false), scanRequested(false) {
-        memset(liveCache, 0, sizeof(liveCache));
-        memset(infoCache, 0, sizeof(infoCache));
+    LiveUi() : app(0), activePage(0), pollerPending(false), scanRequested(false), clearRequested(false) {
+        memset(cache, 0, sizeof(cache));
+        for (unsigned i = 0; i < kPageCount; ++i) {
+            pageSlots[i].ui = this;
+            pageSlots[i].pageId = kPageIds[i];
+        }
         poller.ui = this;
     }
 
-    void resetCaches() {
-        memset(liveCache, 0, sizeof(liveCache));
-        memset(infoCache, 0, sizeof(infoCache));
+    void resetCache() {
+        memset(cache, 0, sizeof(cache));
     }
 
-    void setLiveLine(unsigned idx, const char* text) {
-        if (!app || idx >= kLiveModelCount) return;
-        char clamped[40];
+    void setModel(unsigned modelId, const char* text) {
+        if (!app || modelId < kModelMin || modelId >= kModelMin + kModelSpan) return;
+        const unsigned idx = modelId - kModelMin;
+        char clamped[44];
         strncpy(clamped, text, sizeof(clamped) - 1);
         clamped[sizeof(clamped) - 1] = '\0';
-        if (strcmp(liveCache[idx], clamped) == 0) return;
-        strncpy(liveCache[idx], clamped, sizeof(liveCache[idx]) - 1);
-        liveCache[idx][sizeof(liveCache[idx]) - 1] = '\0';
-        app->updateModel(kLiveModelFirst + idx, clamped);
-    }
-
-    void setInfoLine(unsigned idx, const char* text) {
-        if (!app || idx >= kInfoModelCount) return;
-        char clamped[48];
-        strncpy(clamped, text, sizeof(clamped) - 1);
-        clamped[sizeof(clamped) - 1] = '\0';
-        if (strcmp(infoCache[idx], clamped) == 0) return;
-        strncpy(infoCache[idx], clamped, sizeof(infoCache[idx]) - 1);
-        infoCache[idx][sizeof(infoCache[idx]) - 1] = '\0';
-        app->updateModel(kInfoModelFirst + idx, clamped);
+        if (strcmp(cache[idx], clamped) == 0) return;
+        strncpy(cache[idx], clamped, sizeof(cache[idx]) - 1);
+        cache[idx][sizeof(cache[idx]) - 1] = '\0';
+        app->updateModel(modelId, clamped);
     }
 
     void schedulePoll() {
-        if (g_stopping || !app || !page10Focused || pollerPending) return;
+        if (g_stopping || !app || activePage == 0 || activePage == 20 || pollerPending) return;
         pollerPending = true;
         app->post(&poller, 1000);
     }
 
-    void refreshLiveModels() {
-        char lines[kLiveModelCount][40];
-        memset(lines, 0, sizeof(lines));
-
+    bool readSummary(char* buf, size_t bufSz) {
+        buf[0] = '\0';
         struct stat st;
         const time_t now = time(0);
-        const bool exists = (stat(kSummaryFile, &st) == 0);
-        const bool fresh = exists && (now >= st.st_mtime ? (unsigned)(now - st.st_mtime) <= kSummaryMaxAgeSec : true);
-
-        char buf[512];
-        buf[0] = '\0';
-        if (fresh) {
-            const int fd = open(kSummaryFile, O_RDONLY);
-            if (fd >= 0) {
-                const ssize_t n = read(fd, buf, sizeof(buf) - 1);
-                close(fd);
-                if (n > 0) buf[n] = '\0';
-            }
-        }
-
-        if (!fresh || buf[0] == '\0') {
-            snprintf(lines[0], sizeof(lines[0]), "Status: Demon nie uruchomiony");
-            snprintf(lines[1], sizeof(lines[1]), "Uruchom instalator lub poczekaj 25s");
-            snprintf(lines[2], sizeof(lines[2]), "Panel WWW: 169.254.199.99:8090");
-            snprintf(lines[3], sizeof(lines[3]), "");
-            snprintf(lines[4], sizeof(lines[4]), "");
-            snprintf(lines[5], sizeof(lines[5]), scanRequested ? "Skanowanie 8 sterownikow..." : "");
-        } else {
-            char conn[16] = "0", sim[16] = "0", dtcCnt[16] = "0", dtcTop[40] = "none";
-            char rpm[16] = "-1", cool[16] = "-1", oil[16] = "-1";
-            char batt[16] = "-1", dpf[16] = "-1", egs[16] = "-1", boost[16] = "-1";
-
-            parseField(buf, "connected", conn, sizeof(conn));
-            parseField(buf, "simulated", sim, sizeof(sim));
-            parseField(buf, "dtc_count", dtcCnt, sizeof(dtcCnt));
-            parseField(buf, "dtc_top", dtcTop, sizeof(dtcTop));
-            parseField(buf, "rpm", rpm, sizeof(rpm));
-            parseField(buf, "coolant", cool, sizeof(cool));
-            parseField(buf, "oil_temp", oil, sizeof(oil));
-            parseField(buf, "batt_v", batt, sizeof(batt));
-            parseField(buf, "dpf_soot", dpf, sizeof(dpf));
-            parseField(buf, "egs_temp", egs, sizeof(egs));
-            parseField(buf, "boost_mbar", boost, sizeof(boost));
-
-            if (strcmp(conn, "1") != 0) {
-                snprintf(lines[0], sizeof(lines[0]), "Status: Brak polaczenia HSFZ");
-            } else if (strcmp(sim, "1") == 0) {
-                snprintf(lines[0], sizeof(lines[0]), "Status: SYMULATOR (OK)");
-            } else {
-                snprintf(lines[0], sizeof(lines[0]), "Status: Polaczono (HSFZ 6801)");
-            }
-
-            snprintf(lines[1], sizeof(lines[1]), "RPM: %s | Boost: %s mbar", rpm, boost);
-            snprintf(lines[2], sizeof(lines[2]), "Plyn: %s C | Olej: %s C", cool, oil);
-            snprintf(lines[3], sizeof(lines[3]), "DPF: %s g | EGS: %s C", dpf, egs);
-            snprintf(lines[4], sizeof(lines[4]), "Aku: %s V", batt);
-
-            if (scanRequested) {
-                if (access(kScanReqFile, F_OK) != 0) {
-                    scanRequested = false;
-                }
-            }
-            if (scanRequested) {
-                snprintf(lines[5], sizeof(lines[5]), "Skanowanie 8 sterownikow...");
-            } else if (atoi(dtcCnt) > 0) {
-                snprintf(lines[5], sizeof(lines[5]), "Bledy: %s (%s)", dtcCnt, dtcTop);
-            } else {
-                snprintf(lines[5], sizeof(lines[5]), "Bledy: 0 (brak usterki)");
-            }
-        }
-
-        for (unsigned i = 0; i < kLiveModelCount; ++i) {
-            setLiveLine(i, lines[i]);
-        }
-    }
-
-    void refreshInfoModels() {
-        const bool isProven = (access(kMarkProven, F_OK) == 0);
-        setInfoLine(0, "WWW: http://169.254.199.99:8090/");
-        setInfoLine(1, "Ochrona: USB kill-switch + watchdog");
-        setInfoLine(2, isProven ? "Status pluginu: proven (OK)" : "Status pluginu: testowanie (60s)");
-        setInfoLine(3, "Blokada zapisu: predkosc > 0 km/h");
-    }
-
-    static bool onLiveFocus(void* self, const bmw::Parcel& parcel) {
-        LiveUi* ui = static_cast<LiveUi*>(self);
-        bool focused = false;
-        if (!parcel.readBool(focused)) return false;
-        ui->page10Focused = focused;
-        if (focused) {
-            ui->refreshLiveModels();
-            ui->schedulePoll();
-        }
+        if (stat(kSummaryFile, &st) != 0) return false;
+        if (now >= st.st_mtime && (unsigned)(now - st.st_mtime) > kSummaryMaxAgeSec) return false;
+        const int fd = open(kSummaryFile, O_RDONLY);
+        if (fd < 0) return false;
+        const ssize_t n = read(fd, buf, bufSz - 1);
+        close(fd);
+        if (n <= 0) return false;
+        buf[n] = '\0';
         return true;
     }
 
-    static bool onInfoFocus(void* self, const bmw::Parcel& parcel) {
-        LiveUi* ui = static_cast<LiveUi*>(self);
+    void refreshActivePage() {
+        if (activePage == 20) {
+            const bool isProven = (access(kMarkProven, F_OK) == 0);
+            setModel(201, "WWW: http://169.254.199.99:8090/");
+            setModel(202, "Ochrona: USB kill-switch + watchdog");
+            setModel(203, isProven ? "Status pluginu: proven (OK)" : "Status pluginu: testowanie (60s)");
+            setModel(204, "Blokada zapisu: predkosc > 0 km/h");
+            return;
+        }
+
+        char buf[1536];
+        const bool fresh = readSummary(buf, sizeof(buf));
+        char line[48];
+        char v1[24], v2[24], v3[24];
+
+        if (activePage == 10) {
+            if (!fresh) {
+                setModel(101, "Status: Demon nie uruchomiony");
+                setModel(102, "Poczekaj 25s lub uruchom instalator");
+            } else {
+                char conn[12], sim[12], dtc[12];
+                getVal(buf, "connected", conn, sizeof(conn));
+                getVal(buf, "simulated", sim, sizeof(sim));
+                getVal(buf, "dtc_count", dtc, sizeof(dtc));
+                if (strcmp(conn, "1") != 0) {
+                    snprintf(line, sizeof(line), "Status: Brak HSFZ | Bledy: %s", dtc);
+                } else if (strcmp(sim, "1") == 0) {
+                    snprintf(line, sizeof(line), "Status: SYMULATOR | Bledy: %s", dtc);
+                } else {
+                    snprintf(line, sizeof(line), "Status: HSFZ OK | Bledy: %s", dtc);
+                }
+                setModel(101, line);
+                getVal(buf, "coolant", v1, sizeof(v1));
+                getVal(buf, "oil_temp", v2, sizeof(v2));
+                getVal(buf, "batt_v", v3, sizeof(v3));
+                snprintf(line, sizeof(line), "Plyn:%sC Olej:%sC Aku:%sV", v1, v2, v3);
+                setModel(102, line);
+            }
+        } else if (activePage == 11) {
+            // Silnik
+            if (!fresh) {
+                setModel(111, "Demon nie uruchomiony");
+                for (unsigned m = 112; m <= 116; ++m) setModel(m, "");
+                return;
+            }
+            getVal(buf, "rpm", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Obroty silnika: %s rpm", v1);
+            setModel(111, line);
+            getVal(buf, "coolant", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Temp. plynu chlodz.: %s C", v1);
+            setModel(112, line);
+            getVal(buf, "oil_temp", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Temp. oleju silnika: %s C", v1);
+            setModel(113, line);
+            getVal(buf, "boost_act", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Doladowanie akt.: %s mbar", v1);
+            setModel(114, line);
+            getVal(buf, "boost_tgt", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Doladowanie zad.: %s mbar", v1);
+            setModel(115, line);
+            getVal(buf, "torque", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Moment obrotowy: %s Nm", v1);
+            setModel(116, line);
+        } else if (activePage == 12) {
+            // Diesel / DPF
+            if (!fresh) {
+                setModel(121, "Demon nie uruchomiony");
+                for (unsigned m = 122; m <= 125; ++m) setModel(m, "");
+                return;
+            }
+            getVal(buf, "dpf_soot", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "DPF masa sadzy: %s g", v1);
+            setModel(121, line);
+            getVal(buf, "dpf_ash", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "DPF masa popiolu: %s g", v1);
+            setModel(122, line);
+            getVal(buf, "egt", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Temp. spalin EGT: %s C", v1);
+            setModel(123, line);
+            getVal(buf, "dpf_dist", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Od wypalania: %s km", v1);
+            setModel(124, line);
+            getVal(buf, "inj1_corr", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Korekta wtrysku #1: %s mg", v1);
+            setModel(125, line);
+        } else if (activePage == 13) {
+            // Benzyna
+            if (!fresh) {
+                setModel(131, "Demon nie uruchomiony");
+                setModel(132, "");
+                setModel(133, "");
+                return;
+            }
+            getVal(buf, "stft", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Korekta paliwa STFT: %s %%", v1);
+            setModel(131, line);
+            getVal(buf, "ltft", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Korekta paliwa LTFT: %s %%", v1);
+            setModel(132, line);
+            getVal(buf, "misfire", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Wypadanie zaplonu: %s cnt", v1);
+            setModel(133, line);
+        } else if (activePage == 14) {
+            // Skrzynia EGS / xDrive
+            if (!fresh) {
+                setModel(141, "Demon nie uruchomiony");
+                setModel(142, "");
+                setModel(143, "");
+                return;
+            }
+            getVal(buf, "egs_temp", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Temp. oleju EGS: %s C", v1);
+            setModel(141, line);
+            getVal(buf, "vtg_temp", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Temp. xDrive VTG: %s C", v1);
+            setModel(142, line);
+            getVal(buf, "vtg_wear", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Zuzycie oleju xDrive: %s %%", v1);
+            setModel(143, line);
+        } else if (activePage == 15) {
+            // Akumulator / IBS
+            if (!fresh) {
+                setModel(151, "Demon nie uruchomiony");
+                setModel(152, "");
+                setModel(153, "");
+                return;
+            }
+            getVal(buf, "batt_v", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Napiecie akumulatora: %s V", v1);
+            setModel(151, line);
+            getVal(buf, "batt_soc", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Naladowanie (SOC): %s %%", v1);
+            setModel(152, line);
+            getVal(buf, "batt_soh", v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Kondycja (SOH): %s %%", v1);
+            setModel(153, line);
+        } else if (activePage == 16) {
+            // Bledy ECU (DTC)
+            if (scanRequested && access(kScanReqFile, F_OK) != 0) scanRequested = false;
+            if (clearRequested && access(kClearReqFile, F_OK) != 0) clearRequested = false;
+            if (!fresh) {
+                setModel(161, "Demon nie uruchomiony");
+                for (unsigned m = 162; m <= 165; ++m) setModel(m, "");
+                return;
+            }
+            char dtc[12], locked[12];
+            getVal(buf, "dtc_count", dtc, sizeof(dtc));
+            getVal(buf, "write_locked", locked, sizeof(locked));
+            if (scanRequested) {
+                setModel(161, "Skanowanie 8 sterownikow...");
+            } else if (clearRequested) {
+                setModel(161, strcmp(locked, "1") == 0 ? "Zablokowane podczas jazdy!" : "Kasowanie bledow ECU...");
+            } else if (atoi(dtc) > 0) {
+                snprintf(line, sizeof(line), "Znalezione bledy ECU: %s", dtc);
+                setModel(161, line);
+            } else {
+                setModel(161, "Brak bledow ECU (0)");
+            }
+            for (unsigned i = 0; i < 4; ++i) {
+                char key[16], dtxt[48];
+                snprintf(key, sizeof(key), "dtc_%u", i);
+                dtxt[0] = '\0';
+                parseField(buf, key, dtxt, sizeof(dtxt));
+                setModel(162 + i, dtxt);
+            }
+        }
+    }
+
+    static bool onPageFocus(void* self, const bmw::Parcel& parcel) {
+        PageSlot* slot = static_cast<PageSlot*>(self);
+        LiveUi* ui = slot->ui;
         bool focused = false;
         if (!parcel.readBool(focused)) return false;
         if (focused) {
-            ui->refreshInfoModels();
+            ui->activePage = slot->pageId;
+            ui->refreshActivePage();
+            ui->schedulePoll();
+        } else if (ui->activePage == slot->pageId) {
+            ui->activePage = 0;
         }
         return true;
     }
@@ -333,7 +439,17 @@ struct LiveUi {
         const int fd = open(kScanReqFile, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) close(fd);
         ui->scanRequested = true;
-        ui->setLiveLine(5, "Skanowanie 8 sterownikow...");
+        ui->setModel(161, "Skanowanie 8 sterownikow...");
+        ui->schedulePoll();
+        return true;
+    }
+
+    static bool onClearAction(void* self, const bmw::Parcel&) {
+        LiveUi* ui = static_cast<LiveUi*>(self);
+        const int fd = open(kClearReqFile, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) close(fd);
+        ui->clearRequested = true;
+        ui->setModel(161, "Kasowanie bledow (tylko postoj)...");
         ui->schedulePoll();
         return true;
     }
@@ -356,17 +472,20 @@ bmw::IPluginApp* create(bmw::IDispatcher& d, const char* name, const bmw::Bundle
     bmw::PluginApp* app = new bmw::PluginApp(d, bmw::BasicString<char>(name), p, c);
     g_ui.app = app;
     g_ui.poller.ui = &g_ui;
-    g_ui.page10Focused = false;
+    g_ui.activePage = 0;
     g_ui.pollerPending = false;
     g_ui.scanRequested = false;
-    g_ui.resetCaches();
+    g_ui.clearRequested = false;
+    g_ui.resetCache();
 
-    bmw::ActionDelegate liveFocus = { &g_ui, &LiveUi::onLiveFocus };
-    bmw::ActionDelegate infoFocus = { &g_ui, &LiveUi::onInfoFocus };
+    for (unsigned i = 0; i < kPageCount; ++i) {
+        bmw::ActionDelegate onFocus = { &g_ui.pageSlots[i], &LiveUi::onPageFocus };
+        app->addHandler(kPageIds[i], kFocus, onFocus);
+    }
     bmw::ActionDelegate scanAct = { &g_ui, &LiveUi::onScanAction };
-    app->addHandler(kStateLive, kFocus, liveFocus);
-    app->addHandler(kStateInfo, kFocus, infoFocus);
+    bmw::ActionDelegate clearAct = { &g_ui, &LiveUi::onClearAction };
     app->addHandler(kActionScan, scanAct);
+    app->addHandler(kActionClear, clearAct);
 
     (void)app->start();
 
@@ -390,7 +509,7 @@ void destroy(bmw::IPluginApp* p) {
         return;
     }
     g_stopping = 1;
-    g_ui.page10Focused = false;
+    g_ui.activePage = 0;
     g_ui.pollerPending = false;
     g_ui.poller.ui = 0;
     bmw::PluginApp* app = reinterpret_cast<bmw::PluginApp*>(p);

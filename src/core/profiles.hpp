@@ -83,36 +83,59 @@ inline std::vector<LiveMetric> readLiveMetrics(ITransport& tr, const std::string
 }
 
 // Atomic summary file for the isolated iDrive HMI plugin (zero UDS/socket code inside HMI!).
+// Writes all 20 live metrics + top 4 DTC lines + write_locked flag atomically via .tmp + rename.
 inline void writeIdriveSummary(const std::string& path,
                                bool connected,
                                bool simulated,
                                int totalDtcs,
                                const std::vector<LiveMetric>& metrics,
-                               const std::string& dtcTop = "") {
+                               const std::string& dtcTop = "",
+                               const std::vector<std::string>* dtcLines = 0,
+                               bool writeLocked = false) {
     if (path.empty()) return;
-    double rpm = -1, coolant = -1, oil = -1, batt = -1, dpf = -1, egs = -1, boost = -1;
-    for (size_t i = 0; i < metrics.size(); ++i) {
-        if (!metrics[i].valid) continue;
-        if (metrics[i].key == "rpm") rpm = metrics[i].value;
-        else if (metrics[i].key == "coolant") coolant = metrics[i].value;
-        else if (metrics[i].key == "oil_temp") oil = metrics[i].value;
-        else if (metrics[i].key == "batt_v") batt = metrics[i].value;
-        else if (metrics[i].key == "dpf_soot") dpf = metrics[i].value;
-        else if (metrics[i].key == "egs_temp") egs = metrics[i].value;
-        else if (metrics[i].key == "boost_act") boost = metrics[i].value;
-    }
     const char* topStr = dtcTop.empty() ? "none" : dtcTop.c_str();
-    char buf[512];
-    const int n = snprintf(buf, sizeof(buf),
-        "connected=%d\nsimulated=%d\ndtc_count=%d\ndtc_top=%s\nrpm=%.0f\ncoolant=%.1f\noil_temp=%.1f\n"
-        "batt_v=%.2f\ndpf_soot=%.1f\negs_temp=%.1f\nboost_mbar=%.0f\n",
-        connected ? 1 : 0, simulated ? 1 : 0, totalDtcs, topStr,
-        rpm, coolant, oil, batt, dpf, egs, boost);
-    if (n <= 0 || n >= (int)sizeof(buf)) return;
+    std::string out;
+    char hdr[256];
+    snprintf(hdr, sizeof(hdr),
+        "connected=%d\nsimulated=%d\nwrite_locked=%d\ndtc_count=%d\ndtc_top=%s\n",
+        connected ? 1 : 0, simulated ? 1 : 0, writeLocked ? 1 : 0, totalDtcs, topStr);
+    out += hdr;
+
+    for (size_t i = 0; i < 4; ++i) {
+        char dline[96];
+        const char* txt = (dtcLines && i < dtcLines->size()) ? (*dtcLines)[i].c_str() : "";
+        snprintf(dline, sizeof(dline), "dtc_%u=%s\n", (unsigned)i, txt);
+        out += dline;
+    }
+
+    for (int i = 0; i < kMetricCount; ++i) {
+        const char* key = kMetrics[i].key;
+        bool found = false;
+        double val = 0.0;
+        for (size_t j = 0; j < metrics.size(); ++j) {
+            if (metrics[j].valid && metrics[j].key == key) {
+                found = true;
+                val = metrics[j].value;
+                break;
+            }
+        }
+        char line[96];
+        if (!found) {
+            snprintf(line, sizeof(line), "%s=--\n", key);
+        } else if (kMetrics[i].scale >= 1.0) {
+            snprintf(line, sizeof(line), "%s=%.0f\n", key, val);
+        } else if (kMetrics[i].scale >= 0.09) {
+            snprintf(line, sizeof(line), "%s=%.1f\n", key, val);
+        } else {
+            snprintf(line, sizeof(line), "%s=%.2f\n", key, val);
+        }
+        out += line;
+    }
+
     const std::string tmp = path + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) return;
-    const bool ok = fwrite(buf, 1, (size_t)n, f) == (size_t)n;
+    const bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
     if (fclose(f) == 0 && ok) rename(tmp.c_str(), path.c_str());
     else unlink(tmp.c_str());
 }

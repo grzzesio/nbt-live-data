@@ -89,15 +89,27 @@ static int listenHttp(int port) {
 static void runFullDtcScan(diag::ITransport& tr,
                            std::vector<diag::DtcItem>& all,
                            int& lastDtcCount,
-                           std::string& lastDtcTop) {
+                           std::string& lastDtcTop,
+                           std::vector<std::string>& lastDtcLines) {
     all.clear();
     for (int i = 0; i < diag::kEcuCount; ++i)
         diag::udsReadDtcs(tr, diag::kEcus[i].addr, all, 350);
     lastDtcCount = (int)all.size();
     lastDtcTop.clear();
+    lastDtcLines.clear();
     for (size_t i = 0; i < all.size() && i < 2; ++i) {
         if (i > 0) lastDtcTop += ", ";
         lastDtcTop += all[i].hexCode;
+    }
+    for (size_t i = 0; i < all.size() && i < 4; ++i) {
+        const diag::EcuDef* ed = diag::findEcu(all[i].ecu);
+        char line[64];
+        snprintf(line, sizeof(line), "%s %s: %s",
+                 ed ? ed->shortName : "ECU",
+                 all[i].hexCode.c_str(),
+                 all[i].desc.c_str());
+        line[38] = '\0';
+        lastDtcLines.push_back(line);
     }
 }
 
@@ -108,6 +120,7 @@ int main(int argc, char** argv) {
     int httpPort = 8090;
     std::string summaryPath = "/fs/ram3/nbt-diag-summary";
     std::string scanReqPath = "/fs/ram3/nbt-diag-scan-req";
+    std::string clearReqPath = "/fs/ram3/nbt-diag-clear-req";
     std::string strikesPath = "";
 
     for (int i = 1; i < argc; ++i) {
@@ -117,6 +130,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) httpPort = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--summary") && i + 1 < argc) summaryPath = argv[++i];
         else if (!strcmp(argv[i], "--scan-req") && i + 1 < argc) scanReqPath = argv[++i];
+        else if (!strcmp(argv[i], "--clear-req") && i + 1 < argc) clearReqPath = argv[++i];
         else if (!strcmp(argv[i], "--strikes-file") && i + 1 < argc) strikesPath = argv[++i];
     }
 
@@ -142,6 +156,7 @@ int main(int argc, char** argv) {
     time_t lastReconnectAt = 0;
     int lastDtcCount = 0;
     std::string lastDtcTop;
+    std::vector<std::string> lastDtcLines;
     std::vector<diag::LiveMetric> lastMetrics;
     std::deque<std::string> csvLog;
     const size_t kMaxCsvRows = 300;
@@ -168,13 +183,32 @@ int main(int argc, char** argv) {
                 lastReconnectAt = now;
                 tr.ensureConnected();
             }
+            bool hasSpdTick = false;
+            const double spdTick = tr.isSimulated() ? 0.0 : speedReader.readKmh(&hasSpdTick);
+            const bool writeLockedTick = (!tr.isSimulated() && hasSpdTick && spdTick > 0.5);
+
             if (!scanReqPath.empty() && access(scanReqPath.c_str(), F_OK) == 0) {
                 unlink(scanReqPath.c_str());
                 if (tr.isConnected()) {
                     std::vector<diag::DtcItem> scanned;
-                    runFullDtcScan(tr, scanned, lastDtcCount, lastDtcTop);
+                    runFullDtcScan(tr, scanned, lastDtcCount, lastDtcTop, lastDtcLines);
                     printf("[nbt_live_data] iDrive scan trigger: %d DTC(s) (%s)\n",
                            lastDtcCount, lastDtcTop.empty() ? "none" : lastDtcTop.c_str());
+                    fflush(stdout);
+                }
+            }
+            if (!clearReqPath.empty() && access(clearReqPath.c_str(), F_OK) == 0) {
+                unlink(clearReqPath.c_str());
+                if (tr.isConnected() && !writeLockedTick) {
+                    int cleared = 0;
+                    for (int i = 0; i < diag::kEcuCount; ++i)
+                        if (diag::udsClearDtcs(tr, diag::kEcus[i].addr)) ++cleared;
+                    if (cleared > 0) {
+                        lastDtcCount = 0;
+                        lastDtcTop.clear();
+                        lastDtcLines.clear();
+                    }
+                    printf("[nbt_live_data] iDrive clear trigger: cleared %d ECU(s)\n", cleared);
                     fflush(stdout);
                 }
             }
@@ -183,7 +217,8 @@ int main(int argc, char** argv) {
             } else {
                 lastMetrics.clear();
             }
-            diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, lastMetrics, lastDtcTop);
+            diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(),
+                                     lastDtcCount, lastMetrics, lastDtcTop, &lastDtcLines, writeLockedTick);
 
             char row[256];
             double rpm = 0, cool = 0, oil = 0, boost = 0, dpf = 0, egs = 0, batt = 0;
@@ -263,8 +298,9 @@ int main(int argc, char** argv) {
             sendHttp(cli, 200, "OK", "application/json", j);
         } else if (path == "/api/scan") {
             std::vector<diag::DtcItem> all;
-            runFullDtcScan(tr, all, lastDtcCount, lastDtcTop);
-            diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, lastMetrics, lastDtcTop);
+            runFullDtcScan(tr, all, lastDtcCount, lastDtcTop, lastDtcLines);
+            diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(),
+                                     lastDtcCount, lastMetrics, lastDtcTop, &lastDtcLines, writeLocked);
             std::string j = "{\"dtcs\":[";
             for (size_t i = 0; i < all.size(); ++i) {
                 if (i > 0) j += ",";
@@ -300,7 +336,9 @@ int main(int argc, char** argv) {
                 if (cleared > 0) {
                     lastDtcCount = 0;
                     lastDtcTop.clear();
-                    diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, lastMetrics, lastDtcTop);
+                    lastDtcLines.clear();
+                    diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(),
+                                             lastDtcCount, lastMetrics, lastDtcTop, &lastDtcLines, writeLocked);
                 }
                 char msg[128];
                 snprintf(msg, sizeof(msg), "{\"ok\":%s,\"message\":\"Wyczyszczono sterownikow: %d\"}",
