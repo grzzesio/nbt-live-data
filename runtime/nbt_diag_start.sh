@@ -28,5 +28,5 @@ fi
 (
     sleep 25
     exec /bin/sh "$APP_DIR/nbt_diag_watchdog.sh"
-) >> "$LOG_FILE" 2>&1 &
+) </dev/null >> "$LOG_FILE" 2>&1 &
 exit 0

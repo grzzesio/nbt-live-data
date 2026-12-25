@@ -167,9 +167,17 @@ def action_install(host: str, port: int, user: str, password: str, log):
             f"rm -f {APP_DIR}/boot_strikes {APP_DIR}/disabled.by.watchdog "
             f"{APP_DIR}/disabled.by.usb {APP_DIR}/unproven {APP_DIR}/proven",
         )
-        log("Uruchamianie nbt_live_data w tle (z 3-strike watchdogiem)...")
-        ssh_run(cli, f"nohup /bin/sh {APP_DIR}/nbt_diag_watchdog.sh </dev/null >/fs/ram3/nbt-live-data.log 2>&1 &")
-        log(f"GOTOWE! Panel WWW dziala od razu: http://{host}:{HTTP_PORT}/")
+        log("Uruchamianie nbt_live_data w tle (z /fs/ram3 + 3-strike watchdogiem)...")
+        ssh_run(cli, f"(/bin/sh '{APP_DIR}/nbt_diag_watchdog.sh' </dev/null >/fs/ram3/nbt-live-data.log 2>&1 &)")
+        time.sleep(2)
+        _, pid_out, _ = ssh_run(cli, "cat /fs/ram3/nbt-live-data.pid 2>/dev/null || echo BRAK")
+        _, log_out, _ = ssh_run(cli, "cat /fs/ram3/nbt-live-data.log 2>/dev/null | tail -n 8")
+        if log_out:
+            log("Log startu:\n" + log_out)
+        if pid_out and pid_out != "BRAK":
+            log(f"GOTOWE! Demon dziala (PID {pid_out}). Panel WWW: http://{host}:{HTTP_PORT}/")
+        else:
+            log("UWAGA: Demon nie zapisal PID — sprawdz powyzszy log startu.")
         log("Wpis 'Live Data & Diagnostyka' w ConnectedDrive (iDrive) pojawi sie po restarcie iDrive / kolejnym zaplonie.")
     finally:
         cli.close()
@@ -180,7 +188,7 @@ def action_uninstall(host: str, port: int, user: str, password: str, log):
     cli = ssh_connect(host, port, user, password)
     try:
         ssh_run(cli, "if [ -f /fs/ram3/nbt-live-data.pid ]; then kill $(cat /fs/ram3/nbt-live-data.pid) 2>/dev/null; fi; sleep 1")
-        ssh_run(cli, f"rm -rf {PLUGIN_DIR} {APP_DIR} /fs/ram3/nbt-diag-* /fs/ram3/nbt-live-data.*")
+        ssh_run(cli, f"rm -rf {PLUGIN_DIR} {APP_DIR} /fs/ram3/nbt-live-data /fs/ram3/nbt-diag-* /fs/ram3/nbt-live-data.*")
         log("Odinstalowano czysto (wraz z pluginem iDrive) — brak zmian w plikach systemowych NBT i NbtAndroidAuto.")
     finally:
         cli.close()

@@ -74,6 +74,8 @@ def main() -> int:
 
     wd_sh = (PAYLOAD / "nbt_diag_watchdog.sh").read_text(encoding="utf-8")
     assert "boot_strikes" in wd_sh and "disabled.by.watchdog" in wd_sh, "3-strike circuit breaker missing"
+    assert "/fs/ram3/nbt-live-data" in wd_sh, "Watchdog must stage binary to /fs/ram3 (/var/opt/hmi/data/rw is noexec)"
+    assert "nice " not in wd_sh, "Watchdog must not use 'nice' (absent on stock NBT QNX)"
 
     loader_c = (ROOT / "src" / "idrive" / "diag_loader.c").read_text(encoding="utf-8")
     for token in ("nbt-diag-disable", "unproven", "proven", "disabled.by.watchdog"):
@@ -83,6 +85,7 @@ def main() -> int:
     inst_lines = (ROOT / "installer" / "nbt_live_data_installer.py").read_text(encoding="utf-8").splitlines()
     inst_body = "\n".join(inst_lines[1:] if inst_lines and inst_lines[0].startswith("#!") else inst_lines)
     assert "open_sftp" not in inst_body, "Installer must use SSH exec channels (NBT OpenSSH 5.2 has no SFTP)"
+    assert "nohup " not in inst_body, "Installer must not use 'nohup' (absent on stock NBT QNX)"
     for forbidden in ("mount -u", " /opt/hmi/", '"/opt/hmi/', "'/opt/hmi/", "/etc/", "/usr/bin/", "rm -rf / "):
         assert forbidden not in inst_body, f"Forbidden system-modifying pattern in installer: {forbidden}"
 
