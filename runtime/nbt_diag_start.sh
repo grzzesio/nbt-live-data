@@ -1,4 +1,5 @@
 #!/bin/sh
+trap '' HUP
 # Safe, non-blocking startup launcher for BMW NBT Live Data & Diagnostics
 # Installed strictly in /var/opt/hmi/data/rw/NbtLiveData (never modifies QNX system files).
 

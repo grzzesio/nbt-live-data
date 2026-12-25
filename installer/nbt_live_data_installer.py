@@ -141,7 +141,11 @@ def action_check(host: str, port: int, user: str, password: str, log):
         )
         log(f"Status stabilnosci HMI: {proven_st}")
         _, running, _ = ssh_run(cli, "cat /fs/ram3/nbt-live-data.pid 2>/dev/null || echo STOPPED")
-        log(f"Proces: {running}")
+        log(f"PID z pliku: {running}")
+        _, proc_out, _ = ssh_run(cli, "pidin -p nbt_live_data arg 2>/dev/null || ps -ef 2>/dev/null | grep nbt_live_data | grep -v grep || echo BRAK_PROCESU")
+        log("Proces na NBT:\n" + (proc_out or "BRAK"))
+        _, log_out, _ = ssh_run(cli, "tail -n 10 /fs/ram3/nbt-live-data.log 2>/dev/null || echo BRAK_LOGU")
+        log("Ostatnie logi:\n" + (log_out or "BRAK"))
     finally:
         cli.close()
 
@@ -168,7 +172,7 @@ def action_install(host: str, port: int, user: str, password: str, log):
             f"{APP_DIR}/disabled.by.usb {APP_DIR}/unproven {APP_DIR}/proven",
         )
         log("Uruchamianie nbt_live_data w tle (z /fs/ram3 + 3-strike watchdogiem)...")
-        ssh_run(cli, f"(/bin/sh '{APP_DIR}/nbt_diag_watchdog.sh' </dev/null >/fs/ram3/nbt-live-data.log 2>&1 &)")
+        ssh_run(cli, f"trap '' HUP; (/bin/sh '{APP_DIR}/nbt_diag_watchdog.sh' </dev/null >/fs/ram3/nbt-live-data.log 2>&1 &)")
         time.sleep(2)
         _, pid_out, _ = ssh_run(cli, "cat /fs/ram3/nbt-live-data.pid 2>/dev/null || echo BRAK")
         _, log_out, _ = ssh_run(cli, "cat /fs/ram3/nbt-live-data.log 2>/dev/null | tail -n 8")

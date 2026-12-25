@@ -60,6 +60,7 @@ inline bool profileMatches(const std::string& profile, const char* group) {
 inline std::vector<LiveMetric> readLiveMetrics(ITransport& tr, const std::string& profile) {
     std::vector<LiveMetric> out;
     std::vector<uint8_t> raw;
+    const bool online = tr.isConnected();
     for (int i = 0; i < kMetricCount; ++i) {
         const MetricSpec& s = kMetrics[i];
         if (!profileMatches(profile, s.group)) continue;
@@ -71,7 +72,7 @@ inline std::vector<LiveMetric> readLiveMetrics(ITransport& tr, const std::string
         m.minVal = s.minVal;
         m.maxVal = s.maxVal;
         m.warnHi = s.warnHi;
-        if (udsReadDid(tr, s.ecu, s.did, raw, 250) && raw.size() >= 2) {
+        if (online && udsReadDid(tr, s.ecu, s.did, raw, 250) && raw.size() >= 2) {
             const int u16 = ((int)raw[0] << 8) | (int)raw[1];
             m.value = (double)u16 * s.scale + s.offset;
             m.valid = true;

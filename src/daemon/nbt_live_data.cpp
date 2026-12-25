@@ -122,6 +122,7 @@ int main(int argc, char** argv) {
 
     signal(SIGINT, onSig);
     signal(SIGTERM, onSig);
+    signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
 
     diag::SimTransport simTr;
@@ -138,6 +139,7 @@ int main(int argc, char** argv) {
     const time_t startTime = time(0);
     bool strikesCleared = false;
     time_t lastSummaryAt = 0;
+    time_t lastReconnectAt = 0;
     int lastDtcCount = 0;
     std::string lastDtcTop;
     std::vector<diag::LiveMetric> lastMetrics;
@@ -162,16 +164,25 @@ int main(int argc, char** argv) {
         // Periodic 1 Hz summary update for isolated iDrive HMI plugin + CSV log sample + iDrive scan trigger
         if (now != lastSummaryAt) {
             lastSummaryAt = now;
-            if (!tr.isConnected()) tr.ensureConnected();
+            if (!tr.isConnected() && (lastReconnectAt == 0 || (now - lastReconnectAt) >= 10)) {
+                lastReconnectAt = now;
+                tr.ensureConnected();
+            }
             if (!scanReqPath.empty() && access(scanReqPath.c_str(), F_OK) == 0) {
                 unlink(scanReqPath.c_str());
-                std::vector<diag::DtcItem> scanned;
-                runFullDtcScan(tr, scanned, lastDtcCount, lastDtcTop);
-                printf("[nbt_live_data] iDrive scan trigger: %d DTC(s) (%s)\n",
-                       lastDtcCount, lastDtcTop.empty() ? "none" : lastDtcTop.c_str());
-                fflush(stdout);
+                if (tr.isConnected()) {
+                    std::vector<diag::DtcItem> scanned;
+                    runFullDtcScan(tr, scanned, lastDtcCount, lastDtcTop);
+                    printf("[nbt_live_data] iDrive scan trigger: %d DTC(s) (%s)\n",
+                           lastDtcCount, lastDtcTop.empty() ? "none" : lastDtcTop.c_str());
+                    fflush(stdout);
+                }
             }
-            lastMetrics = diag::readLiveMetrics(tr, "all");
+            if (tr.isConnected()) {
+                lastMetrics = diag::readLiveMetrics(tr, "all");
+            } else {
+                lastMetrics.clear();
+            }
             diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, lastMetrics, lastDtcTop);
 
             char row[256];

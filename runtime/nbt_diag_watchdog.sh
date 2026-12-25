@@ -1,4 +1,5 @@
 #!/bin/sh
+trap '' HUP
 # 3-Strike Bootloop Circuit Breaker Watchdog for nbt_live_data (BMW NBT QNX 6.5.0)
 # - Copies binary to /fs/ram3/nbt-live-data/ before executing (/var/opt/hmi/data/rw is noexec on NBT!)
 # - Increments boot_strikes before each launch
