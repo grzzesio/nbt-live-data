@@ -79,9 +79,10 @@ def main() -> int:
     for token in ("nbt-diag-disable", "unproven", "proven", "disabled.by.watchdog"):
         assert token in loader_c, f"Missing anti-bootloop guard {token!r} in diag_loader.c"
 
-    # 6. Verify installer never modifies QNX read-only system partitions (skip shebang line; /var/opt/hmi/data/rw is RW)
+    # 6. Verify installer never modifies QNX read-only system partitions and never relies on SFTP (absent on stock NBT)
     inst_lines = (ROOT / "installer" / "nbt_live_data_installer.py").read_text(encoding="utf-8").splitlines()
     inst_body = "\n".join(inst_lines[1:] if inst_lines and inst_lines[0].startswith("#!") else inst_lines)
+    assert "open_sftp" not in inst_body, "Installer must use SSH exec channels (NBT OpenSSH 5.2 has no SFTP)"
     for forbidden in ("mount -u", " /opt/hmi/", '"/opt/hmi/', "'/opt/hmi/", "/etc/", "/usr/bin/", "rm -rf / "):
         assert forbidden not in inst_body, f"Forbidden system-modifying pattern in installer: {forbidden}"
 

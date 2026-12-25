@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import os
+import socket
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -45,16 +47,80 @@ def ssh_connect(host: str, port: int, user: str, password: str):
         raise RuntimeError("Brak biblioteki paramiko (pip install paramiko)")
     cli = paramiko.SSHClient()
     cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    cli.connect(hostname=host, port=port, username=user, password=password, timeout=8, banner_timeout=8)
+    try:
+        cli.connect(
+            hostname=host,
+            port=port,
+            username=user,
+            password=password,
+            look_for_keys=False,
+            allow_agent=False,
+            timeout=20,
+            banner_timeout=60,
+            auth_timeout=60,
+        )
+    except paramiko.AuthenticationException:
+        raise RuntimeError("Bledny login lub haslo SSH do NBT.")
+    except paramiko.SSHException as exc:
+        raise RuntimeError(f"Blad SSH ({host}:{port}): {exc}")
+    except (socket.timeout, OSError) as exc:
+        raise RuntimeError(f"Brak polaczenia z {host}:{port} ({exc}). Sprawdz kabel ENET, IP i zaplon.")
+    tr = cli.get_transport()
+    if tr is not None:
+        tr.set_keepalive(15)
     return cli
 
 
-def ssh_run(cli, cmd: str):
-    _, stdout, stderr = cli.exec_command(cmd, timeout=20)
-    rc = stdout.channel.recv_exit_status()
-    out = stdout.read().decode("utf-8", errors="replace").strip()
-    err = stderr.read().decode("utf-8", errors="replace").strip()
-    return rc, out, err
+def ssh_exec(cli, cmd: str, stdin: bytes = b"", timeout: int = 120, check: bool = False):
+    """Run a command over an SSH exec channel (BMW NBT OpenSSH 5.2 has no reliable SFTP subsystem)."""
+    tr = cli.get_transport()
+    if tr is None or not tr.is_active():
+        raise RuntimeError("Polaczenie SSH zostalo przerwane.")
+    channel = tr.open_session(timeout=20)
+    channel.settimeout(timeout)
+    channel.exec_command(cmd)
+    if stdin:
+        view = memoryview(stdin)
+        for offset in range(0, len(view), 32768):
+            channel.sendall(view[offset:offset + 32768])
+    channel.shutdown_write()
+    out = bytearray()
+    err = bytearray()
+    deadline = time.monotonic() + timeout
+    while True:
+        while channel.recv_ready():
+            out.extend(channel.recv(65536))
+        while channel.recv_stderr_ready():
+            err.extend(channel.recv_stderr(65536))
+        if (channel.eof_received or channel.closed) and channel.exit_status_ready() \
+                and not channel.recv_ready() and not channel.recv_stderr_ready():
+            break
+        if time.monotonic() > deadline:
+            channel.close()
+            raise RuntimeError(f"Przekroczono czas wykonania polecenia: {cmd}")
+        time.sleep(0.02)
+    rc = channel.recv_exit_status()
+    channel.close()
+    if check and rc != 0:
+        msg = (err or out).decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Polecenie zakonczone bledem (rc={rc}): {cmd}\n{msg}")
+    return rc, bytes(out), bytes(err)
+
+
+def ssh_run(cli, cmd: str, timeout: int = 30):
+    rc, out_b, err_b = ssh_exec(cli, cmd, timeout=timeout, check=False)
+    return rc, out_b.decode("utf-8", errors="replace").strip(), err_b.decode("utf-8", errors="replace").strip()
+
+
+def ssh_put(cli, data: bytes, target: str, mode: str):
+    """Upload file atomically over SSH exec channel with byte-for-byte read-back verification."""
+    tmp = f"{target}.new"
+    ssh_exec(cli, f"cat > '{tmp}'", stdin=data, timeout=120, check=True)
+    _, back, _ = ssh_exec(cli, f"cat '{tmp}'", timeout=120, check=True)
+    if back != data:
+        ssh_exec(cli, f"rm -f '{tmp}'", timeout=20, check=False)
+        raise RuntimeError(f"Blad weryfikacji zapisu {target} (odebrano {len(back)} z {len(data)} B)")
+    ssh_exec(cli, f"chmod {mode} '{tmp}' && mv -f '{tmp}' '{target}'", timeout=30, check=True)
 
 
 def action_check(host: str, port: int, user: str, password: str, log):
@@ -87,28 +153,22 @@ def action_install(host: str, port: int, user: str, password: str, log):
     try:
         log("Zatrzymywanie poprzedniej instancji (jesli dziala)...")
         ssh_run(cli, "if [ -f /fs/ram3/nbt-live-data.pid ]; then kill $(cat /fs/ram3/nbt-live-data.pid) 2>/dev/null; fi; sleep 1")
-        ssh_run(cli, f"mkdir -p {APP_DIR} {PLUGIN_DIR}")
-        sftp = cli.open_sftp()
-        try:
-            # Upload app files first, plugin files last so HMI never sees a half-written plugin
-            ordered = sorted(manifest["files"], key=lambda it: 1 if it.get("target") == "plugin" else 0)
-            for item in ordered:
-                dest_dir = PLUGIN_DIR if item.get("target") == "plugin" else APP_DIR
-                local_f = pdir / item["name"]
-                remote_tmp = f"{dest_dir}/{item['name']}.new"
-                remote_dst = f"{dest_dir}/{item['name']}"
-                log(f"Wysylanie [{item.get('target', 'app')}] {item['name']} ({item['size']} B)...")
-                sftp.put(str(local_f), remote_tmp)
-                ssh_run(cli, f"chmod {item['mode']} {remote_tmp} && mv -f {remote_tmp} {remote_dst}")
-        finally:
-            sftp.close()
+        ssh_exec(cli, f"mkdir -p '{APP_DIR}' '{PLUGIN_DIR}'", timeout=20, check=True)
+        # Upload app files first, plugin files last so HMI never sees a half-written plugin
+        ordered = sorted(manifest["files"], key=lambda it: 1 if it.get("target") == "plugin" else 0)
+        for item in ordered:
+            dest_dir = PLUGIN_DIR if item.get("target") == "plugin" else APP_DIR
+            local_f = pdir / item["name"]
+            remote_dst = f"{dest_dir}/{item['name']}"
+            log(f"Wysylanie [{item.get('target', 'app')}] {item['name']} ({item['size']} B)...")
+            ssh_put(cli, local_f.read_bytes(), remote_dst, item["mode"])
         ssh_run(
             cli,
             f"rm -f {APP_DIR}/boot_strikes {APP_DIR}/disabled.by.watchdog "
             f"{APP_DIR}/disabled.by.usb {APP_DIR}/unproven {APP_DIR}/proven",
         )
         log("Uruchamianie nbt_live_data w tle (z 3-strike watchdogiem)...")
-        ssh_run(cli, f"nohup /bin/sh {APP_DIR}/nbt_diag_watchdog.sh >/fs/ram3/nbt-live-data.log 2>&1 &")
+        ssh_run(cli, f"nohup /bin/sh {APP_DIR}/nbt_diag_watchdog.sh </dev/null >/fs/ram3/nbt-live-data.log 2>&1 &")
         log(f"GOTOWE! Panel WWW dziala od razu: http://{host}:{HTTP_PORT}/")
         log("Wpis 'Live Data & Diagnostyka' w ConnectedDrive (iDrive) pojawi sie po restarcie iDrive / kolejnym zaplonie.")
     finally:
