@@ -86,12 +86,28 @@ static int listenHttp(int port) {
     return fd;
 }
 
+static void runFullDtcScan(diag::ITransport& tr,
+                           std::vector<diag::DtcItem>& all,
+                           int& lastDtcCount,
+                           std::string& lastDtcTop) {
+    all.clear();
+    for (int i = 0; i < diag::kEcuCount; ++i)
+        diag::udsReadDtcs(tr, diag::kEcus[i].addr, all, 350);
+    lastDtcCount = (int)all.size();
+    lastDtcTop.clear();
+    for (size_t i = 0; i < all.size() && i < 2; ++i) {
+        if (i > 0) lastDtcTop += ", ";
+        lastDtcTop += all[i].hexCode;
+    }
+}
+
 int main(int argc, char** argv) {
     bool simMode = (getenv("NBT_DIAG_SIM") != 0 && strcmp(getenv("NBT_DIAG_SIM"), "1") == 0);
     std::string hsfzHost = "auto";
     int hsfzPort = 6801;
     int httpPort = 8090;
     std::string summaryPath = "/fs/ram3/nbt-diag-summary";
+    std::string scanReqPath = "/fs/ram3/nbt-diag-scan-req";
     std::string strikesPath = "";
 
     for (int i = 1; i < argc; ++i) {
@@ -100,6 +116,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--hsfz-port") && i + 1 < argc) hsfzPort = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) httpPort = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--summary") && i + 1 < argc) summaryPath = argv[++i];
+        else if (!strcmp(argv[i], "--scan-req") && i + 1 < argc) scanReqPath = argv[++i];
         else if (!strcmp(argv[i], "--strikes-file") && i + 1 < argc) strikesPath = argv[++i];
     }
 
@@ -122,6 +139,8 @@ int main(int argc, char** argv) {
     bool strikesCleared = false;
     time_t lastSummaryAt = 0;
     int lastDtcCount = 0;
+    std::string lastDtcTop;
+    std::vector<diag::LiveMetric> lastMetrics;
     std::deque<std::string> csvLog;
     const size_t kMaxCsvRows = 300;
 
@@ -140,24 +159,32 @@ int main(int argc, char** argv) {
             fflush(stdout);
         }
 
-        // Periodic 1 Hz summary update for isolated iDrive HMI plugin + CSV log sample
+        // Periodic 1 Hz summary update for isolated iDrive HMI plugin + CSV log sample + iDrive scan trigger
         if (now != lastSummaryAt) {
             lastSummaryAt = now;
             if (!tr.isConnected()) tr.ensureConnected();
-            const std::vector<diag::LiveMetric> ms = diag::readLiveMetrics(tr, "all");
-            diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, ms);
+            if (!scanReqPath.empty() && access(scanReqPath.c_str(), F_OK) == 0) {
+                unlink(scanReqPath.c_str());
+                std::vector<diag::DtcItem> scanned;
+                runFullDtcScan(tr, scanned, lastDtcCount, lastDtcTop);
+                printf("[nbt_live_data] iDrive scan trigger: %d DTC(s) (%s)\n",
+                       lastDtcCount, lastDtcTop.empty() ? "none" : lastDtcTop.c_str());
+                fflush(stdout);
+            }
+            lastMetrics = diag::readLiveMetrics(tr, "all");
+            diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, lastMetrics, lastDtcTop);
 
             char row[256];
             double rpm = 0, cool = 0, oil = 0, boost = 0, dpf = 0, egs = 0, batt = 0;
-            for (size_t i = 0; i < ms.size(); ++i) {
-                if (!ms[i].valid) continue;
-                if (ms[i].key == "rpm") rpm = ms[i].value;
-                else if (ms[i].key == "coolant") cool = ms[i].value;
-                else if (ms[i].key == "oil_temp") oil = ms[i].value;
-                else if (ms[i].key == "boost_act") boost = ms[i].value;
-                else if (ms[i].key == "dpf_soot") dpf = ms[i].value;
-                else if (ms[i].key == "egs_temp") egs = ms[i].value;
-                else if (ms[i].key == "batt_v") batt = ms[i].value;
+            for (size_t i = 0; i < lastMetrics.size(); ++i) {
+                if (!lastMetrics[i].valid) continue;
+                if (lastMetrics[i].key == "rpm") rpm = lastMetrics[i].value;
+                else if (lastMetrics[i].key == "coolant") cool = lastMetrics[i].value;
+                else if (lastMetrics[i].key == "oil_temp") oil = lastMetrics[i].value;
+                else if (lastMetrics[i].key == "boost_act") boost = lastMetrics[i].value;
+                else if (lastMetrics[i].key == "dpf_soot") dpf = lastMetrics[i].value;
+                else if (lastMetrics[i].key == "egs_temp") egs = lastMetrics[i].value;
+                else if (lastMetrics[i].key == "batt_v") batt = lastMetrics[i].value;
             }
             snprintf(row, sizeof(row), "%ld,%.0f,%.1f,%.1f,%.0f,%.1f,%.1f,%.2f\n",
                      (long)now, rpm, cool, oil, boost, dpf, egs, batt);
@@ -225,9 +252,8 @@ int main(int argc, char** argv) {
             sendHttp(cli, 200, "OK", "application/json", j);
         } else if (path == "/api/scan") {
             std::vector<diag::DtcItem> all;
-            for (int i = 0; i < diag::kEcuCount; ++i)
-                diag::udsReadDtcs(tr, diag::kEcus[i].addr, all, 350);
-            lastDtcCount = (int)all.size();
+            runFullDtcScan(tr, all, lastDtcCount, lastDtcTop);
+            diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, lastMetrics, lastDtcTop);
             std::string j = "{\"dtcs\":[";
             for (size_t i = 0; i < all.size(); ++i) {
                 if (i > 0) j += ",";
@@ -259,6 +285,11 @@ int main(int argc, char** argv) {
                 } else {
                     const unsigned addr = (unsigned)strtoul(ecuParam.c_str(), 0, 16);
                     if (addr <= 0xFF && diag::udsClearDtcs(tr, (uint8_t)addr)) ++cleared;
+                }
+                if (cleared > 0) {
+                    lastDtcCount = 0;
+                    lastDtcTop.clear();
+                    diag::writeIdriveSummary(summaryPath, tr.isConnected(), tr.isSimulated(), lastDtcCount, lastMetrics, lastDtcTop);
                 }
                 char msg[128];
                 snprintf(msg, sizeof(msg), "{\"ok\":%s,\"message\":\"Wyczyszczono sterownikow: %d\"}",

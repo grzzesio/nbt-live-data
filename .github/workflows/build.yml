@@ -68,6 +68,9 @@ jobs:
           export NBT_QNX650=/opt/qnx650-env
           export QNX_CONFIGURATION=/opt/qnx-shims/qnxconfig
           export NBT_QNX_SHIM_LIB=/opt/qnx-shims/lib
+          export NBT_HMI_LIBS="$RUNNER_TEMP/local-pack/hmi-libs"
+          test -f "$NBT_HMI_LIBS/libAppFramework.A.so" || { echo "Missing libAppFramework.A.so in $NBT_HMI_LIBS"; ls -la "$RUNNER_TEMP/local-pack"; exit 1; }
+          test -f "$NBT_HMI_LIBS/libCoreFramework.A.so" || { echo "Missing libCoreFramework.A.so in $NBT_HMI_LIBS"; exit 1; }
           export PATH="$QNX_HOST/usr/bin:$PATH"
           "$RUNNER_TEMP/local-pack/docker/qnx-entrypoint.sh" bash -c 'set -euo pipefail; python3 -u scripts/build_qnx.py; python3 -u installer/test_installer_guard.py'
 
@@ -77,6 +80,8 @@ jobs:
           name: nbt-live-data-qnx-${{ github.run_number }}-${{ steps.short.outputs.sha }}
           path: |
             build/qnx/nbt_live_data
+            build/qnx/libNbtLiveData.so
+            build/qnx/libNbtLiveDataMain.so
             installer/payload/
           if-no-files-found: error
 

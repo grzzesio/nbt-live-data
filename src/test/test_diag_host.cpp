@@ -44,15 +44,25 @@ int main() {
 
     // 5. Verify atomic summary file for isolated iDrive HMI plugin
     const char* sumPath = "/tmp/test_nbt_diag_summary";
-    diag::writeIdriveSummary(sumPath, true, true, (int)dtcs.size(), ms);
+    const char* sumTmpPath = "/tmp/test_nbt_diag_summary.tmp";
+    diag::writeIdriveSummary(sumPath, true, true, (int)dtcs.size(), ms, "245700, 480A11");
+    assert(access(sumTmpPath, F_OK) != 0);
     FILE* f = fopen(sumPath, "r");
     assert(f != 0);
     char buf[512];
     const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
     buf[n] = '\0';
-    assert(strstr(buf, "dtc_count=3") != 0);
     assert(strstr(buf, "connected=1") != 0);
+    assert(strstr(buf, "dtc_count=3") != 0);
+    assert(strstr(buf, "dtc_top=245700, 480A11") != 0);
+    assert(strstr(buf, "rpm=") != 0);
+    assert(strstr(buf, "coolant=") != 0);
+    assert(strstr(buf, "oil_temp=") != 0);
+    assert(strstr(buf, "batt_v=") != 0);
+    assert(strstr(buf, "dpf_soot=") != 0);
+    assert(strstr(buf, "egs_temp=") != 0);
+    assert(strstr(buf, "boost_mbar=") != 0);
     unlink(sumPath);
 
     // 6. Verify CDS speed reader cache & parsing

@@ -86,24 +86,27 @@ inline void writeIdriveSummary(const std::string& path,
                                bool connected,
                                bool simulated,
                                int totalDtcs,
-                               const std::vector<LiveMetric>& metrics) {
+                               const std::vector<LiveMetric>& metrics,
+                               const std::string& dtcTop = "") {
     if (path.empty()) return;
-    double coolant = -1, oil = -1, batt = -1, dpf = -1, egs = -1, boost = -1;
+    double rpm = -1, coolant = -1, oil = -1, batt = -1, dpf = -1, egs = -1, boost = -1;
     for (size_t i = 0; i < metrics.size(); ++i) {
         if (!metrics[i].valid) continue;
-        if (metrics[i].key == "coolant") coolant = metrics[i].value;
+        if (metrics[i].key == "rpm") rpm = metrics[i].value;
+        else if (metrics[i].key == "coolant") coolant = metrics[i].value;
         else if (metrics[i].key == "oil_temp") oil = metrics[i].value;
         else if (metrics[i].key == "batt_v") batt = metrics[i].value;
         else if (metrics[i].key == "dpf_soot") dpf = metrics[i].value;
         else if (metrics[i].key == "egs_temp") egs = metrics[i].value;
         else if (metrics[i].key == "boost_act") boost = metrics[i].value;
     }
+    const char* topStr = dtcTop.empty() ? "none" : dtcTop.c_str();
     char buf[512];
     const int n = snprintf(buf, sizeof(buf),
-        "connected=%d\nsimulated=%d\ndtc_count=%d\ncoolant=%.1f\noil_temp=%.1f\n"
+        "connected=%d\nsimulated=%d\ndtc_count=%d\ndtc_top=%s\nrpm=%.0f\ncoolant=%.1f\noil_temp=%.1f\n"
         "batt_v=%.2f\ndpf_soot=%.1f\negs_temp=%.1f\nboost_mbar=%.0f\n",
-        connected ? 1 : 0, simulated ? 1 : 0, totalDtcs,
-        coolant, oil, batt, dpf, egs, boost);
+        connected ? 1 : 0, simulated ? 1 : 0, totalDtcs, topStr,
+        rpm, coolant, oil, batt, dpf, egs, boost);
     if (n <= 0 || n >= (int)sizeof(buf)) return;
     const std::string tmp = path + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");

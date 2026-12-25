@@ -1,28 +1,52 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Minimal isolated iDrive HMI descriptor for BMW NBT Live Data (reads /fs/ram3/nbt-diag-summary only) -->
+<!-- "Live Data & Diagnostyka": applicationType "OnlineServices" (ConnectedDrive menu).
+     Every non-property id in this file is globally unique across actions, models, components and states.
+     The HMI plugin (libNbtLiveDataMain.so) reads only /fs/ram3/nbt-diag-summary (zero sockets/UDS inside HMI). -->
 <pluginApps>
-  <rhmi version="1.0" name="NbtLiveData">
+  <pluginApp applicationType="OnlineServices" applicationWeight="190" text="Live Data &amp; Diagnostyka">
+    <entryButton id="1" action="2" model="3"/>
     <actions>
-      <hmiAction id="7101" target="7110"/>
-      <raAction id="7102"/>
+      <hmiAction id="2" target="10"/>
+      <raAction id="11"/>
+      <hmiAction id="13" target="20"/>
     </actions>
     <models>
-      <textIdModel id="7201" textId="101" preinst="false"/>
-      <raDataModel id="7202" modelType="String"/>
-      <raDataModel id="7203" modelType="String"/>
-      <raDataModel id="7204" modelType="String"/>
-      <raDataModel id="7205" modelType="String"/>
+      <textIdModel id="3" textId="1" preinst="false"/>
+      <raDataModel id="101"/>
+      <raDataModel id="102"/>
+      <raDataModel id="103"/>
+      <raDataModel id="104"/>
+      <raDataModel id="105"/>
+      <raDataModel id="106"/>
+      <textIdModel id="110" textId="2" preinst="false"/>
+      <textIdModel id="111" textId="3" preinst="false"/>
+      <textIdModel id="200" textId="3" preinst="false"/>
+      <raDataModel id="201"/>
+      <raDataModel id="202"/>
+      <raDataModel id="203"/>
+      <raDataModel id="204"/>
     </models>
     <hmiStates>
-      <hmiState id="7110" textModel="7201" text="Live Data &amp; Diagnostyka">
+      <hmiState id="10" textModel="3" text="Live Data &amp; Diagnostyka">
         <components>
-          <label id="7301" model="7202"/>
-          <label id="7302" model="7203"/>
-          <label id="7303" model="7204"/>
-          <label id="7304" model="7205"/>
-          <button id="7305" action="7102" text="Odswiez teraz"/>
+          <label id="121" model="101" text="Status: ladowanie..."><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="122" model="102" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="123" model="103" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="124" model="104" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="125" model="105" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="126" model="106" text=""><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="130" action="11" model="110" text="Skanuj bledy ECU"/>
+          <button id="131" action="13" model="111" text="Panel WWW / Info"/>
+        </components>
+      </hmiState>
+      <hmiState id="20" parentId="10" textModel="200" text="Panel WWW / Info">
+        <components>
+          <label id="211" model="201" text="Panel WWW: http://169.254.199.99:8090/"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="212" model="202" text="Ochrona: USB kill-switch + watchdog"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="213" model="203" text="Status pluginu: ladowanie..."><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <label id="214" model="204" text="Blokada zapisu: predkosc &gt; 0 km/h"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>
     </hmiStates>
-  </rhmi>
+  </pluginApp>
 </pluginApps>

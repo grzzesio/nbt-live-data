@@ -15,6 +15,7 @@ except ImportError:
     paramiko = None
 
 APP_DIR = "/var/opt/hmi/data/rw/NbtLiveData"
+PLUGIN_DIR = "/var/opt/hmi/data/rw/Plugins/NbtLiveData"
 HTTP_PORT = 8090
 
 
@@ -63,7 +64,16 @@ def action_check(host: str, port: int, user: str, password: str, log):
         rc, out, _ = ssh_run(cli, "uname -a; ls -ld /var/opt/hmi/data/rw")
         log(out if out else f"(rc={rc})")
         _, installed, _ = ssh_run(cli, f"ls -la {APP_DIR}/nbt_live_data 2>/dev/null || echo NOT_INSTALLED")
-        log("Status instalacji: " + ("ZAINSTALOWANO" if "NOT_INSTALLED" not in installed else "BRAK"))
+        log("Demon WWW/UDS: " + ("ZAINSTALOWANO" if "NOT_INSTALLED" not in installed else "BRAK"))
+        _, plugin_st, _ = ssh_run(cli, f"ls -la {PLUGIN_DIR}/libNbtLiveData.so 2>/dev/null || echo NOT_INSTALLED")
+        log("Plugin iDrive (ConnectedDrive): " + ("ZAINSTALOWANY (ConnectedDrive)" if "NOT_INSTALLED" not in plugin_st else "BRAK"))
+        _, proven_st, _ = ssh_run(
+            cli,
+            f"if [ -f {APP_DIR}/proven ]; then echo PROVEN; "
+            f"elif [ -f {APP_DIR}/unproven ]; then echo UNPROVEN; "
+            f"else echo NEW; fi",
+        )
+        log(f"Status stabilnosci HMI: {proven_st}")
         _, running, _ = ssh_run(cli, "cat /fs/ram3/nbt-live-data.pid 2>/dev/null || echo STOPPED")
         log(f"Proces: {running}")
     finally:
@@ -77,22 +87,30 @@ def action_install(host: str, port: int, user: str, password: str, log):
     try:
         log("Zatrzymywanie poprzedniej instancji (jesli dziala)...")
         ssh_run(cli, "if [ -f /fs/ram3/nbt-live-data.pid ]; then kill $(cat /fs/ram3/nbt-live-data.pid) 2>/dev/null; fi; sleep 1")
-        ssh_run(cli, f"mkdir -p {APP_DIR}")
+        ssh_run(cli, f"mkdir -p {APP_DIR} {PLUGIN_DIR}")
         sftp = cli.open_sftp()
         try:
-            for item in manifest["files"]:
+            # Upload app files first, plugin files last so HMI never sees a half-written plugin
+            ordered = sorted(manifest["files"], key=lambda it: 1 if it.get("target") == "plugin" else 0)
+            for item in ordered:
+                dest_dir = PLUGIN_DIR if item.get("target") == "plugin" else APP_DIR
                 local_f = pdir / item["name"]
-                remote_tmp = f"{APP_DIR}/{item['name']}.new"
-                remote_dst = f"{APP_DIR}/{item['name']}"
-                log(f"Wysylanie {item['name']} ({item['size']} B)...")
+                remote_tmp = f"{dest_dir}/{item['name']}.new"
+                remote_dst = f"{dest_dir}/{item['name']}"
+                log(f"Wysylanie [{item.get('target', 'app')}] {item['name']} ({item['size']} B)...")
                 sftp.put(str(local_f), remote_tmp)
                 ssh_run(cli, f"chmod {item['mode']} {remote_tmp} && mv -f {remote_tmp} {remote_dst}")
         finally:
             sftp.close()
-        ssh_run(cli, f"rm -f {APP_DIR}/boot_strikes {APP_DIR}/disabled.by.watchdog {APP_DIR}/disabled.by.usb")
+        ssh_run(
+            cli,
+            f"rm -f {APP_DIR}/boot_strikes {APP_DIR}/disabled.by.watchdog "
+            f"{APP_DIR}/disabled.by.usb {APP_DIR}/unproven {APP_DIR}/proven",
+        )
         log("Uruchamianie nbt_live_data w tle (z 3-strike watchdogiem)...")
         ssh_run(cli, f"nohup /bin/sh {APP_DIR}/nbt_diag_watchdog.sh >/fs/ram3/nbt-live-data.log 2>&1 &")
-        log(f"GOTOWE! Panel diagnostyczny: http://{host}:{HTTP_PORT}/")
+        log(f"GOTOWE! Panel WWW dziala od razu: http://{host}:{HTTP_PORT}/")
+        log("Wpis 'Live Data & Diagnostyka' w ConnectedDrive (iDrive) pojawi sie po restarcie iDrive / kolejnym zaplonie.")
     finally:
         cli.close()
 
@@ -102,8 +120,8 @@ def action_uninstall(host: str, port: int, user: str, password: str, log):
     cli = ssh_connect(host, port, user, password)
     try:
         ssh_run(cli, "if [ -f /fs/ram3/nbt-live-data.pid ]; then kill $(cat /fs/ram3/nbt-live-data.pid) 2>/dev/null; fi; sleep 1")
-        ssh_run(cli, f"rm -rf {APP_DIR} /fs/ram3/nbt-diag-summary /fs/ram3/nbt-live-data.log /fs/ram3/nbt-live-data.pid")
-        log("Odinstalowano czysto — brak zmian w plikach systemowych NBT.")
+        ssh_run(cli, f"rm -rf {PLUGIN_DIR} {APP_DIR} /fs/ram3/nbt-diag-* /fs/ram3/nbt-live-data.*")
+        log("Odinstalowano czysto (wraz z pluginem iDrive) — brak zmian w plikach systemowych NBT i NbtAndroidAuto.")
     finally:
         cli.close()
 
