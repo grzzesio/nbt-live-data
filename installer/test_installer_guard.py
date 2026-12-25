@@ -33,10 +33,11 @@ def main() -> int:
     wd_sh = (PAYLOAD / "nbt_diag_watchdog.sh").read_text(encoding="utf-8")
     assert "boot_strikes" in wd_sh and "disabled.by.watchdog" in wd_sh, "3-strike circuit breaker missing"
 
-    # 3. Verify installer never modifies QNX read-only system partitions (note /var/opt/hmi/data/rw is the RW data partition)
-    inst_py = (ROOT / "installer" / "nbt_live_data_installer.py").read_text(encoding="utf-8")
+    # 3. Verify installer never modifies QNX read-only system partitions (skip shebang line; /var/opt/hmi/data/rw is RW)
+    inst_lines = (ROOT / "installer" / "nbt_live_data_installer.py").read_text(encoding="utf-8").splitlines()
+    inst_body = "\n".join(inst_lines[1:] if inst_lines and inst_lines[0].startswith("#!") else inst_lines)
     for forbidden in ("mount -u", " /opt/hmi/", '"/opt/hmi/', "'/opt/hmi/", "/etc/", "/usr/bin/", "rm -rf / "):
-        assert forbidden not in inst_py, f"Forbidden system-modifying pattern in installer: {forbidden}"
+        assert forbidden not in inst_body, f"Forbidden system-modifying pattern in installer: {forbidden}"
 
     print("test_installer_guard: all anti-bootloop & SHA-256 checks passed")
     return 0
